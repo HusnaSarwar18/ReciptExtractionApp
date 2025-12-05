@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "516339706735",
+    "project_id": "recipt-f75e7",
+    "storage_bucket": "recipt-f75e7.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:516339706735:android:2e6944810c92e6a0f8d69a",
+        "android_client_info": {
+          "package_name": "com.example.flutter_auth_recipt"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAk7sc2tTkvGjs0dORZPFl_7jUpoa052FU"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

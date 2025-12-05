@@ -1,0 +1,91 @@
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: receipt_api_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    restart: unless-stopped
+    networks:
+      - receipt_network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  celery_worker:
+    build: .
+    container_name: receipt_api_celery
+    command: celery -A app.celery_app worker --loglevel=info --concurrency=4
+    environment:
+      - DATA_DIR=/data
+      - PGHOST=host.docker.internal
+      - PGPORT=5433
+      - PGDATABASE=ReciptsDataBase
+      - PGUSER=postgres
+      - PGPASSWORD=admin
+      - DATABASE_URL=postgresql+psycopg://postgres:admin@host.docker.internal:5433/ReciptsDataBase
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - receipt_network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  backend:
+    build: .
+    container_name: receipt_api_backend
+    ports:
+      - "8000:8000"
+    environment:
+      - DATA_DIR=/data
+      - PGHOST=host.docker.internal
+      - PGPORT=5433
+      - PGDATABASE=ReciptsDataBase
+      - PGUSER=postgres
+      - PGPASSWORD=admin
+      - DATABASE_URL=postgresql+psycopg://postgres:admin@host.docker.internal:5433/ReciptsDataBase
+      - REDIS_URL=redis://redis:6379/0
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - USE_CELERY_QUEUE=${USE_CELERY_QUEUE:-true}
+      - GUNICORN_WORKERS=${GUNICORN_WORKERS:-8}
+      - GUNICORN_BIND=0.0.0.0:8000
+      - GUNICORN_WORKER_CONNECTIONS=2000
+      - DB_POOL_SIZE=100
+      - DB_MAX_OVERFLOW=50
+      - MAX_CONCURRENT_FILES=2
+      - PYTHONUNBUFFERED=1
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      celery_worker:
+        condition: service_started
+    networks:
+      - receipt_network
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+volumes:
+  redis_data:
+
+networks:
+  receipt_network:
+    driver: bridge
+
