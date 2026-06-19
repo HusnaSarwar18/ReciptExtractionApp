@@ -29,7 +29,7 @@ class ApiConfig {
     // Fallback for physical devices; replace with your PC LAN IP if needed
     // Update this to match your PC's IP address (check with ipconfig on Windows)
     // Your current IP appears to be: 192.168.1.18 (from ipconfig output)
-    return 'http://192.168.1.12:8000';
+    return 'http://192.168.1.11:8000';
   }
 
   // Timeout settings

@@ -15,6 +15,42 @@ import 'edit_receipt_page.dart';
 import 'saved_receipts_page.dart';
 import '../services/preferences_service.dart';
 
+/// Lightweight amount hit to help score totals from OCR.
+class _AmountHit {
+  final double value;
+  final int lineIndex;
+  final bool hasKeyword;
+  const _AmountHit({
+    required this.value,
+    required this.lineIndex,
+    required this.hasKeyword,
+  });
+}
+
+class _OcrParsedData {
+  final List<String> lines;
+  final List<_AmountHit> amounts;
+  final List<String> merchantCandidates;
+  final String rawText;
+  _OcrParsedData({
+    required this.lines,
+    required this.amounts,
+    required this.merchantCandidates,
+    required this.rawText,
+  });
+}
+
+class _MerchantGuess {
+  final String text;
+  final int index;
+  int score;
+  _MerchantGuess({
+    required this.text,
+    required this.index,
+    required this.score,
+  });
+}
+
 // ===== Shared palette (same as Login/Signup) =====
 const kLightBg1 = Color(0xFFFDFCFB);
 const kLightBg2 = Color(0xFFF5FBFF);
@@ -140,20 +176,766 @@ class _ReceiptPageState extends State<ReceiptPage>
     return prefs.defaultCurrency;
   }
 
+  // ----------------------- OCR smart fallbacks -----------------------
+  static const _amountKeywords = [
+    'total',
+    'amount',
+    'balance',
+    'grand',
+    'subtotal',
+    'due',
+    'cash',
+    'paid',
+    'charge',
+    'payment',
+  ];
+
+  static const _merchantStopWords = {
+    'sale',
+    'amount',
+    'subtotal',
+    'total',
+    'visa',
+    'master',
+    'mastercard',
+    'debit',
+    'credit',
+    'cash',
+    'customer',
+    'copy',
+    'receipt',
+    'invoice',
+    'host',
+    'cashier',
+    'merchant',
+    'store',
+    'transaction',
+    'date',
+  };
+
+  static const _merchantKeywords = [
+    'mart',
+    'store',
+    'super store',
+    'super market',
+    'cash & carry',
+    'restaurant',
+    'cafe',
+    'foods',
+    'food',
+    'bbq',
+    'grill',
+    'biryani',
+    'pizza',
+    'burger',
+    'pharmacy',
+    'medical store',
+    'medicos',
+    'chemist',
+    'lab & pharmacy',
+    'filling station',
+    'fuel station',
+    'petroleum',
+    'pso',
+    'shell',
+    'total',
+    'attock',
+    'byco',
+    'parco',
+    'electric supply',
+    'lesco',
+    'iesco',
+    'mepco',
+    'fesco',
+    'kelectric',
+    'k-electric',
+    'sngpl',
+    'ssgcl',
+    'ptcl',
+    'wasa',
+    'daraz',
+    'foodpanda',
+    'uber',
+    'careem',
+    'daewoo',
+    'faisal movers',
+    'pia',
+    'serene air',
+    'ltd',
+    'pvt',
+    'enterprises',
+    'traders',
+  ];
+
+  static const _merchantBannedHeadings = [
+    'cash memo',
+    'invoice',
+    'bill',
+    'tax invoice',
+    'customer copy',
+    'sub total',
+    'subtotal',
+    'date',
+    'time',
+    'pos',
+    'invoice #',
+    'bill #',
+  ];
+
+  static const _taxMarkers = [
+    'ntn',
+    'strn',
+    'gst',
+    'sales tax',
+    'fbr',
+    'vat',
+    'tax id',
+    'tin',
+  ];
+
+  // ----------------------- Category keyword buckets -----------------------
+  static const _utilityKeywords = [
+    'lesco',
+    'iesco',
+    'mepco',
+    'fesco',
+    'gepco',
+    'pesc0',
+    'hesco',
+    'kelectric',
+    'k-electric',
+    'ke ',
+    'sngpl',
+    'ssgc',
+    'sui northern',
+    'sui southern',
+    'ptcl',
+    'ntc',
+    'wateen',
+    'wasa',
+    'water & sanitation',
+    'water bill',
+    'consumer no',
+    'reference no',
+    'tariff',
+    'units consumed',
+    'meter no',
+  ];
+
+  static const _fuelMerchantKeywords = [
+    'pso',
+    'shell',
+    'total',
+    'attock',
+    'byco',
+    'parco',
+    'filling station',
+    'fuel station',
+    'petroleum',
+  ];
+
+  static const _fuelItemKeywords = [
+    'petrol',
+    'diesel',
+    'super',
+    'hi-octane',
+    'hi octane',
+    'hsd',
+    'pmg',
+    'ltr',
+    'liter',
+    'litre',
+    'rate/ltr',
+    'rs/ltr',
+  ];
+
+  static const _restaurantMerchantKeywords = [
+    'restaurant',
+    'restuarant',
+    'cafe',
+    'coffee',
+    'bistro',
+    'grill',
+    'foods',
+    'fast food',
+    'bbq',
+    'biryani',
+    'burger',
+    'pizza',
+    'shawarma',
+    'rolls',
+    'optp',
+    'kfc',
+    'mcdonald',
+    'pizza hut',
+    'hardee',
+  ];
+
+  static const _restaurantItemKeywords = [
+    'burger',
+    'pizza',
+    'biryani',
+    'karahi',
+    'tikka',
+    'roll',
+    'shawarma',
+    'fries',
+    'drink',
+    'cold drink',
+    'mineral water',
+    'sandwich',
+    'wrap',
+  ];
+
+  static const _groceryMerchantKeywords = [
+    'mart',
+    'store',
+    'super store',
+    'super market',
+    'cash & carry',
+    'departmental store',
+    'hypermart',
+    'hyper mart',
+    'bakery & sweets',
+  ];
+
+  static const _groceryItemKeywords = [
+    'milk',
+    'bread',
+    'egg',
+    'sugar',
+    'flour',
+    'atta',
+    'ghee',
+    'oil',
+    'rice',
+    'soap',
+    'shampoo',
+    'detergent',
+    'toothpaste',
+    'biscuits',
+    'snacks',
+    'salt',
+    'tea',
+    'masala',
+  ];
+
+  static const _pharmacyMerchantKeywords = [
+    'pharmacy',
+    'medical store',
+    'medicos',
+    'chemist',
+    'clinic pharmacy',
+    'lab & pharmacy',
+    'd-watson',
+  ];
+
+  static const _pharmacyItemKeywords = [
+    'tablet',
+    'tab.',
+    'tabs',
+    'syrup',
+    'inj.',
+    'injection',
+    'cream',
+    'ointment',
+    'drops',
+    'capsule',
+    'caps.',
+    'panadol',
+    'augmentin',
+    'calpol',
+    'cefix',
+  ];
+
+  static const _telecomKeywords = [
+    'jazz',
+    'mobilink',
+    'telenor',
+    'zong',
+    'ufone',
+    'warid',
+    'prepaid recharge',
+    'balance recharge',
+    'e-load',
+    'eload',
+    'easyload',
+    'topup',
+    'bundle',
+    'data bundle',
+    'internet package',
+    'operator:',
+    'network:',
+  ];
+
+  static const _shoppingMerchantKeywords = [
+    'boutique',
+    'garments',
+    'cloth house',
+    'outfitters',
+    'leisure club',
+    'breakout',
+    'khaadi',
+    'sapphire',
+    'alkaram',
+    'shoe company',
+    'footwear',
+    'shoes',
+    'sports',
+    'nike',
+    'adidas',
+    'service shoes',
+    'bata',
+  ];
+
+  static const _shoppingItemKeywords = [
+    'shirt',
+    't-shirt',
+    'kurta',
+    'jeans',
+    'trouser',
+    'suit',
+    'fabric',
+    'unstitched',
+    'stitched',
+    'shoes',
+    'sneakers',
+    'sandals',
+    'heels',
+    'joggers',
+  ];
+
+  static const _ecommerceKeywords = [
+    'daraz',
+    'amazon',
+    'aliexpress',
+    'ebay',
+    'noon',
+    'shopify',
+    'sold by:',
+    'seller:',
+    'order id',
+    'order number',
+    'tracking id',
+    'shipment',
+  ];
+
+  static const _transportKeywords = [
+    'uber',
+    'careem',
+    'indriver',
+    'bykea',
+    'daewoo',
+    'faisal movers',
+    'road master',
+    'qconnect',
+    'pia',
+    'serene air',
+    'airblue',
+    'emirates',
+    'qatar airways',
+    'trip',
+    'ride',
+    'fare',
+    'airport',
+    'departure',
+    'arrival',
+    'seat no',
+    'bus ticket',
+    'boarding pass',
+  ];
+
+  static const _governmentKeywords = [
+    'govt of',
+    'government of',
+    'excise',
+    'fbr',
+    'nadra',
+    'challan',
+    'token tax',
+    'registration fee',
+    'exam fee',
+    'license fee',
+    'passport fee',
+  ];
+
+  bool _containsAny(String lower, List<String> needles) =>
+      needles.any((k) => lower.contains(k));
+
+  List<String> _guessMerchantFromLines(List<String> lines) {
+    final guesses = <_MerchantGuess>[];
+
+    for (var i = 0; i < lines.length; i++) {
+      final raw = lines[i].trim();
+      if (raw.isEmpty) continue;
+
+      var line = raw;
+      final lower = line.toLowerCase();
+
+      // Explicit "Sold by" / "Seller" / "Merchant" patterns
+      for (final marker in ['sold by:', 'seller:', 'merchant:']) {
+        final idx = lower.indexOf(marker);
+        if (idx != -1 && idx + marker.length < lower.length) {
+          final after = line.substring(idx + marker.length).trim();
+          if (after.isNotEmpty && !_isNoiseMerchant(after)) {
+            guesses.add(_MerchantGuess(text: after, index: i, score: 6));
+            continue;
+          }
+        }
+      }
+
+      var score = 0;
+
+      // Position bonus
+      if (i == 0) {
+        score += 3;
+      } else if (i <= 3) {
+        score += 2;
+      } else if (i <= 7) {
+        score += 1;
+      }
+
+      if (_containsAny(lower, _merchantKeywords)) {
+        score += 2;
+      }
+
+      // Treat title/all-caps short-ish lines as likely names
+      if (line.toUpperCase() == line && line.split(' ').length <= 6) {
+        score += 1;
+      }
+
+      if (_containsAny(lower, _merchantBannedHeadings)) {
+        score -= 3;
+      }
+
+      if (!_isNoiseMerchant(line)) {
+        guesses.add(_MerchantGuess(text: line, index: i, score: score));
+      }
+    }
+
+    // Boost lines that appear right above tax markers
+    for (var i = 0; i < lines.length; i++) {
+      final lower = lines[i].toLowerCase();
+      if (_containsAny(lower, _taxMarkers) && i - 1 >= 0) {
+        final prev = guesses.where((g) => g.index == i - 1);
+        for (final g in prev) {
+          g.score += 2;
+        }
+      }
+    }
+
+    if (guesses.isEmpty) return const [];
+
+    guesses.sort((a, b) => b.score.compareTo(a.score));
+    final best = guesses.first;
+
+    if (best.score <= 0) return const [];
+    return [best.text];
+  }
+
+  int _matchCount(String lower, List<String> keywords) =>
+      keywords.where((k) => lower.contains(k)).length;
+
+  String? _guessCategory(String rawText, String? merchant, List<String> lines) {
+    final textLower = rawText.toLowerCase();
+    final merchantLower = merchant?.toLowerCase() ?? '';
+
+    final scores = <String, int>{};
+    void addScore(String cat, int v) => scores[cat] = (scores[cat] ?? 0) + v;
+
+    // Utility bills are very structural and get a strong weight.
+    if (_containsAny(textLower, _utilityKeywords)) {
+      addScore('Utility Bill', 6);
+    }
+
+    // Fuel / petrol
+    if (_containsAny(merchantLower, _fuelMerchantKeywords)) addScore('Fuel', 4);
+    if (_containsAny(textLower, _fuelMerchantKeywords)) addScore('Fuel', 3);
+    if (_containsAny(textLower, _fuelItemKeywords)) addScore('Fuel', 3);
+
+    // Restaurant / food
+    if (_containsAny(merchantLower, _restaurantMerchantKeywords)) {
+      addScore('Restaurant/Food', 4);
+    }
+    if (_containsAny(textLower, _restaurantMerchantKeywords)) {
+      addScore('Restaurant/Food', 2);
+    }
+    if (_containsAny(textLower, _restaurantItemKeywords)) {
+      addScore('Restaurant/Food', 2);
+    }
+
+    // Groceries / supermarket
+    if (_containsAny(merchantLower, _groceryMerchantKeywords)) {
+      addScore('Groceries', 4);
+    }
+    final groceryItemHits = _matchCount(textLower, _groceryItemKeywords);
+    if (groceryItemHits >= 3) {
+      addScore('Groceries', 3);
+    } else if (groceryItemHits >= 1) {
+      addScore('Groceries', 1);
+    }
+
+    // Pharmacy / health
+    if (_containsAny(merchantLower, _pharmacyMerchantKeywords)) {
+      addScore('Pharmacy/Health', 5);
+    }
+    if (_containsAny(textLower, _pharmacyItemKeywords)) {
+      addScore('Pharmacy/Health', 3);
+    }
+
+    // Telecom
+    if (_containsAny(textLower, _telecomKeywords)) {
+      addScore('Telecom', 4);
+    }
+
+    // Shopping / retail
+    if (_containsAny(merchantLower, _shoppingMerchantKeywords)) {
+      addScore('Shopping/Retail', 4);
+    }
+    if (_containsAny(textLower, _shoppingItemKeywords)) {
+      addScore('Shopping/Retail', 3);
+    }
+
+    // Online / e-commerce
+    if (_containsAny(textLower, _ecommerceKeywords) ||
+        _containsAny(merchantLower, _ecommerceKeywords)) {
+      addScore('Online/E-commerce', 4);
+    }
+
+    // Transport / travel
+    if (_containsAny(textLower, _transportKeywords) ||
+        _containsAny(merchantLower, _transportKeywords)) {
+      addScore('Transport/Travel', 4);
+    }
+
+    // Government / fees / taxes
+    if (_containsAny(textLower, _governmentKeywords)) {
+      addScore('Government/Fees/Taxes', 5);
+    }
+
+    if (scores.isEmpty) return null;
+
+    // Pick category with highest score; require at least 3 to avoid noise.
+    final best = scores.entries.reduce((a, b) => a.value >= b.value ? a : b);
+    if (best.value < 3) return null;
+    return best.key;
+  }
+
+  bool _hasKeywordNearby(List<String> lines, int index) {
+    for (final i in [index - 1, index, index + 1]) {
+      if (i < 0 || i >= lines.length) continue;
+      final l = lines[i].toLowerCase();
+      if (_amountKeywords.any((k) => l.contains(k))) return true;
+    }
+    return false;
+  }
+
+  String _stripCommas(String input) => input.replaceAll(',', '');
+
+  _OcrParsedData _parseOcrText(String text) {
+    List<String> lines = [];
+    List<_AmountHit> amounts = [];
+    List<String> merchants = [];
+    String rawText = text;
+
+    void addAmount(double v, int idx, bool hasKeyword) {
+      if (v <= 0 || v.isNaN || v.isInfinite) return;
+      // ignore obviously gigantic numbers (likely IDs)
+      if (v > 500000) return;
+      amounts.add(_AmountHit(value: v, lineIndex: idx, hasKeyword: hasKeyword));
+    }
+
+    try {
+      final data = jsonDecode(text);
+      if (data is Map<String, dynamic>) {
+        rawText = (data['raw_text'] as String?) ?? text;
+        if (data['lines'] is List) {
+          lines = (data['lines'] as List).map((e) => '$e').toList();
+        }
+        if (data['amounts'] is List) {
+          final amtList = data['amounts'] as List;
+          for (final a in amtList) {
+            if (a is Map<String, dynamic>) {
+              final v = (a['amount'] as num?)?.toDouble();
+              final idx = (a['line_number'] as num?)?.toInt() ?? -1;
+              if (v != null) addAmount(v, idx, _hasKeywordNearby(lines, idx));
+            }
+          }
+        }
+        if (data['merchant_candidates'] is List) {
+          merchants = (data['merchant_candidates'] as List)
+              .map((e) => e is Map ? '${e['merchant'] ?? ''}' : '$e')
+              .where((e) => e.trim().isNotEmpty)
+              .toList();
+        }
+      }
+    } catch (_) {
+      // not JSON - fall back to plain text parsing
+    }
+
+    if (lines.isEmpty) {
+      lines = rawText.split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    }
+
+    // Parse numeric amounts from lines as fallback
+    final amountRegex =
+        RegExp(r'(?<![\w/])(\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{2})|\d+\.\d{2}|\d{1,4})(?!\w)');
+    for (var i = 0; i < lines.length; i++) {
+      final matches = amountRegex.allMatches(lines[i]);
+      for (final m in matches) {
+        final raw = _stripCommas(m.group(0)!);
+        final v = double.tryParse(raw);
+        if (v != null) {
+          addAmount(v, i, _hasKeywordNearby(lines, i));
+        }
+      }
+    }
+
+    // Heuristic merchant guess from raw lines (keep original candidates too)
+    final guessedMerchants = _guessMerchantFromLines(lines);
+    if (guessedMerchants.isNotEmpty) {
+      final existing = merchants.map((e) => e.toLowerCase()).toSet();
+      for (final g in guessedMerchants) {
+        if (!existing.contains(g.toLowerCase())) {
+          merchants.add(g);
+        }
+      }
+    }
+
+    return _OcrParsedData(
+      lines: lines,
+      amounts: amounts,
+      merchantCandidates: merchants,
+      rawText: rawText,
+    );
+  }
+
+  bool _isNoiseMerchant(String? value) {
+    if (value == null) return true;
+    final v = value.trim();
+    if (v.isEmpty) return true;
+    final lower = v.toLowerCase();
+    if (_merchantStopWords.contains(lower)) return true;
+    if (lower.length <= 2) return true;
+    // Heavily numeric strings are likely reference numbers
+    final digitCount = RegExp(r'\d').allMatches(lower).length;
+    if (digitCount >= lower.length * 0.5) return true;
+    return false;
+  }
+
+  String? _chooseMerchant(String? current, List<String> candidates) {
+    // Clean candidate list
+    final filtered = candidates
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty && !_isNoiseMerchant(e))
+        .toList();
+    if (filtered.isEmpty) return current?.trim().isEmpty == true ? null : current;
+
+    // Pick the longest descriptive candidate (often contains address/branch)
+    filtered.sort((a, b) => b.length.compareTo(a.length));
+    final best = filtered.first;
+
+    final cur = current?.trim();
+    if (_isNoiseMerchant(cur)) {
+      return best;
+    }
+
+    // Replace if the best candidate is significantly more descriptive
+    if (best.length - (cur?.length ?? 0) >= 8 && best.contains(' ')) {
+      return best;
+    }
+
+    return cur ?? best;
+  }
+
+  double? _chooseAmount(double? current, List<_AmountHit> hits) {
+    if (hits.isEmpty) return current;
+
+    final keywordHits =
+        hits.where((h) => h.hasKeyword && h.value >= 1 && h.value <= 300000).toList();
+    final nonKeywordHits =
+        hits.where((h) => !h.hasKeyword && h.value >= 1 && h.value <= 300000).toList();
+
+    _AmountHit? pick;
+    if (keywordHits.isNotEmpty) {
+      // Prefer the largest amount that is tied to a keyword line
+      pick = keywordHits.reduce((a, b) => a.value >= b.value ? a : b);
+    } else if (nonKeywordHits.isNotEmpty) {
+      // Otherwise, pick the largest reasonable amount
+      pick = nonKeywordHits.reduce((a, b) => a.value >= b.value ? a : b);
+    }
+
+    final candidate = pick?.value;
+    if (candidate == null) return current;
+
+    if (current == null || current <= 0) return candidate;
+
+    // Override clearly bad parses (e.g., 2.0 instead of 540/3190)
+    final ratio = candidate / (current == 0 ? 1 : current);
+    if ((current < 10 && candidate > current * 3) ||
+        (candidate >= 20 && ratio >= 2.5) ||
+        (candidate >= 100 && current < 20)) {
+      return candidate;
+    }
+
+    return current;
+  }
+
+  String? _detectCurrencyFromText(String raw) {
+    final up = raw.toUpperCase();
+    if (up.contains('PKR') || up.contains(' RS') || up.contains('PKR ')) return 'PKR';
+    if (up.contains(' USD') || up.contains('\$') || up.contains('USD')) return 'USD';
+    if (up.contains(' EUR') || up.contains('€')) return 'EUR';
+    if (up.contains(' GBP') || up.contains('£')) return 'GBP';
+    if (up.contains(' AED')) return 'AED';
+    if (up.contains(' SAR')) return 'SAR';
+    if (up.contains(' INR') || up.contains('₹')) return 'INR';
+    if (up.contains(' CAD')) return 'CAD';
+    if (up.contains(' AUD')) return 'AUD';
+    if (up.contains(' JPY') || up.contains('¥')) return 'JPY';
+    if (up.contains(' CNY') || up.contains('YUAN')) return 'CNY';
+    return null;
+  }
+
+  ReceiptItem _applySmartFixes(ReceiptItem item) {
+    final parsed = _parseOcrText(item.text);
+    final merchant = _chooseMerchant(item.merchant, parsed.merchantCandidates);
+    final amount = _chooseAmount(item.totalAmount, parsed.amounts);
+    final currencyFromText = item.currency ?? _detectCurrencyFromText(parsed.rawText);
+    final guessedCategory = _guessCategory(parsed.rawText, merchant, parsed.lines);
+    final finalCategory =
+        (item.category?.isNotEmpty == true ? item.category : null) ??
+            guessedCategory ??
+            'other';
+
+    return ReceiptItem(
+      id: item.id,
+      file: item.file,
+      text: item.text,
+      date: item.date,
+      merchant: merchant,
+      totalAmount: amount,
+      currency: currencyFromText ?? item.currency,
+      category: finalCategory,
+    );
+  }
+
   Future<void> _showReviewDialog(ExtractResponse resp) async {
     // Process all results with currency cleaning
     final List<ReceiptItem> items = [];
     for (var e in resp.results) {
-      final cleanedCurrency = await _cleanCurrency(e.currency);
+      final enhanced = _applySmartFixes(e);
+      final cleanedCurrency = await _cleanCurrency(enhanced.currency);
       items.add(
         ReceiptItem(
-          file: e.file,
-          text: _cleanText(e.text),
-          date: e.date,
-          merchant: _cleanMerchant(e.merchant),
-          totalAmount: e.totalAmount,
+          id: enhanced.id,
+          file: enhanced.file,
+          text: _cleanText(enhanced.text),
+          date: enhanced.date,
+          merchant: _cleanMerchant(enhanced.merchant),
+          totalAmount: enhanced.totalAmount,
           currency: cleanedCurrency,
-          category: e.category,
+          category: enhanced.category,
         ),
       );
     }
@@ -393,18 +1175,19 @@ class _ReceiptPageState extends State<ReceiptPage>
         throw Exception('Invalid result: missing file and text data');
       }
 
-      // Clean currency with user preference fallback
-      final cleanedCurrency = await _cleanCurrency(result.currency);
+      // Apply OCR-driven fallbacks and clean currency with user preference
+      final enhanced = _applySmartFixes(result);
+      final cleanedCurrency = await _cleanCurrency(enhanced.currency);
 
       final cleanedResult = ReceiptItem(
-        id: result.id,
-        file: result.file,
-        text: _cleanText(result.text),
-        date: result.date,
-        merchant: _cleanMerchant(result.merchant),
-        totalAmount: result.totalAmount,
+        id: enhanced.id,
+        file: enhanced.file,
+        text: _cleanText(enhanced.text),
+        date: enhanced.date,
+        merchant: _cleanMerchant(enhanced.merchant),
+        totalAmount: enhanced.totalAmount,
         currency: cleanedCurrency,
-        category: result.category,
+        category: enhanced.category,
       );
 
       setState(() {
